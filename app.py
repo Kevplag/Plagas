@@ -626,6 +626,22 @@ st.sidebar.header("2. Filtros y Parámetros IDW")
 col_finca = next((c for c in df_points.columns if 'FINCA' in c.upper()), None)
 if col_finca:
     fincas = sorted(df_points[col_finca].dropna().unique())
+    if ES_PC:
+        # Solo fincas con al menos una estación con GPS; avisar de las que no tienen
+        con_gps = df_points["LATITUD"].notna() & df_points["LONGITUD"].notna()
+        fincas_gps = sorted(df_points.loc[con_gps, col_finca].dropna().unique())
+        sin_gps = [f for f in fincas if f not in fincas_gps]
+        pedida = qp("finca")
+        if pedida and indice(sin_gps, pedida, defecto=-1) >= 0:
+            st.warning(f"La finca **{pedida}** no tiene coordenadas GPS en ninguna de sus estaciones, "
+                       "así que no se puede generar el mapa IDW. Revise la columna COORDENADA en AppSheet.")
+            st.stop()
+        if sin_gps:
+            st.sidebar.caption("Sin GPS (no se pueden mapear): " + ", ".join(sin_gps))
+        if not fincas_gps:
+            st.error("Ninguna estación de Pre-Cosecha tiene coordenadas GPS.")
+            st.stop()
+        fincas = fincas_gps
     finca_sel = st.sidebar.selectbox("Seleccione la Finca", fincas, index=indice(fincas, qp("finca")))
     df_finca = df_points[df_points[col_finca] == finca_sel].copy()
 else:
@@ -737,9 +753,19 @@ tenia_pct = df_finca[col_val].astype(str).str.contains('%').any()
 df_finca['__val'] = a_numero(df_finca[col_val])
 if not tenia_pct and 0 < df_finca['__val'].max() <= 1.0:
     df_finca['__val'] *= 100.0
+n_total = len(df_finca)
+n_coord = int((df_finca['__lat'].notna() & df_finca['__lon'].notna()).sum())
+n_valor = int(df_finca['__val'].notna().sum())
 df_finca = df_finca.dropna(subset=['__lat', '__lon', '__val'])
 if df_finca.empty:
-    st.error("No hay puntos válidos (coordenadas y valor) para esta finca.")
+    st.error("No hay puntos válidos (coordenadas y valor) para esta selección.")
+    st.markdown(f"- Estaciones encontradas: **{n_total}**\n"
+                f"- Con coordenadas válidas: **{n_coord}**\n"
+                f"- Con valor de *{var_label}*: **{n_valor}**")
+    if ES_PC:
+        muestra = df_points[df_points[col_finca] == finca_sel].head(10)
+        st.caption("Primeras estaciones de esta finca tal como llegan de la Google Sheet:")
+        st.dataframe(muestra, use_container_width=True)
     st.stop()
 
 col_desc = next((c for c in df_finca.columns if 'DESCRIP' in c.upper()), None) or \
