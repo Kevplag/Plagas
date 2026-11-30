@@ -56,6 +56,107 @@ LABELS = ['0% - 10%', '11% - 20%', '21% - 29%', '30% - 40%', '41% - 100%']
 CMAP = mcolors.ListedColormap(COLORS)
 NORM = mcolors.BoundaryNorm(LEVELS, CMAP.N)
 
+# ----------------------------------------------------------------------
+# Módulo Pre-Cosecha: lee la Google Sheet publicada de AppSheet (misma fuente que Power BI)
+# ----------------------------------------------------------------------
+URL_PRECOSECHA = ("https://docs.google.com/spreadsheets/d/e/2PACX-1vT2hSEVT-KgUYddDv_bJHCiP8sT6BJRPpqiu2AwDvpa58QD34S98tBfUkrsMx6djAljCUayREh3pbOR"
+                  "/pub?output=xlsx")
+SEMAFORO = ['#2e7d32', '#ffb300', '#c62828']          # Leve / Moderado / Severo
+
+
+def clases_semaforo(leve, moderado):
+    """Rangos de la hoja Parámetros: > moderado = Severo ; > leve = Moderado ; si no, Leve."""
+    return dict(levels=[0.0, leve + 1e-4, moderado + 1e-4, 100.0001], colors=SEMAFORO,
+                labels=[f"Leve (0% - {leve:g}%)", f"Moderado ({leve:g}% - {moderado:g}%)",
+                        f"Severo (> {moderado:g}%)"])
+
+
+CLASES_5 = dict(levels=[0.0, 5.0, 10.0, 20.0, 30.0, 100.0001],
+                colors=['#2e7d32', '#8bc34a', '#ffeb3b', '#f44336', '#800000'],
+                labels=['0% - 5%', '5% - 10%', '10% - 20%', '20% - 30%', '> 30%'])
+
+# etiqueta en pantalla -> clave para el enlace (?variable=), clases de color y título del mapa
+VARIABLES_PC = {
+    "% II Barrenador": dict(clave="II_Barrenador", clases=clases_semaforo(5, 10),
+                            titulo="INTENSIDAD DE INFESTACIÓN DE BARRENADOR"),
+    "% II Muermo Rojo": dict(clave="II_Muermo", clases=CLASES_5,
+                             titulo="INTENSIDAD DE INFESTACIÓN DE MUERMO ROJO"),
+    "% Daño Rata": dict(clave="Rata", clases=clases_semaforo(5, 10), titulo="DAÑO DE RATA (% TALLOS)"),
+    "% Daño Termitas": dict(clave="Termitas", clases=clases_semaforo(10, 15), titulo="DAÑO DE TERMITAS (% TALLOS)"),
+    "% Rajadura": dict(clave="Rajadura", clases=CLASES_5, titulo="RAJADURA (% TALLOS)"),
+    "% Caña Seca": dict(clave="Cana_Seca", clases=CLASES_5, titulo="CAÑA SECA (% TALLOS)"),
+    "% Peso acorchado": dict(clave="Peso_Acorchado", clases=CLASES_5, titulo="PESO ACORCHADO (% DEL PESO)"),
+}
+
+
+@st.cache_data(ttl=600, show_spinner="Descargando datos de Pre-Cosecha (Google Sheet)...")
+def cargar_precosecha(url):
+    """Una fila por ESTACIÓN con FINCA, CAMPO, SEMANA, coordenadas y los % de cada plaga (0-100)."""
+    import urllib.request
+    with urllib.request.urlopen(url, timeout=90) as r:
+        data = r.read()
+    xl = pd.ExcelFile(io.BytesIO(data))
+    cab = pd.read_excel(xl, "PreCosecha", dtype=str)
+    det = pd.read_excel(xl, "DETALL_PreCosecha", dtype=str)
+    for d in (cab, det):
+        d.columns = [str(c).strip() for c in d.columns]
+    cab = cab.dropna(subset=["NUMERO"]).drop_duplicates("NUMERO")
+    det = det.dropna(subset=["NUM_CAPTACION", "ID_DETALLE"]).drop_duplicates("ID_DETALLE").reset_index(drop=True)
+    vacio = pd.Series(np.nan, index=det.index)
+
+    def num(col):
+        return a_numero(det[col]) if col in det.columns else vacio.copy()
+
+    def con(col):  # "CON DAÑO" / "CON PRESENCIA" -> 1 ; resto -> 0
+        if col not in det.columns:
+            return vacio.copy()
+        return det[col].astype(str).str.strip().str.upper().str.startswith("CON").astype(float)
+
+    E = B = MU = TAL = R = T = RJ = CS = 0
+    for n in range(1, 6):
+        suf = f"_T{n}"
+        entr = num("No. Entrenudos" + suf)
+        ev = entr.notna() & (entr > 0)
+        col_mu = next((c for c in det.columns if "MUERMO" in c.upper() and c.endswith(suf)), None)
+        E = E + entr.where(ev, 0)
+        B = B + num("Entrenudos Dañados Barrenador" + suf).fillna(0).where(ev, 0)
+        MU = MU + (num(col_mu).fillna(0) if col_mu else vacio.fillna(0)).where(ev, 0)
+        TAL = TAL + ev.astype(float)
+        R = R + con("Daño Rata" + suf).fillna(0).where(ev, 0)
+        T = T + con("Daño Termitas" + suf).fillna(0).where(ev, 0)
+        RJ = RJ + con("Rajadura" + suf).fillna(0).where(ev, 0)
+        CS = CS + con("Caña Seca" + suf).fillna(0).where(ev, 0)
+
+    def pct(a, b):
+        return np.where(np.asarray(b, dtype=float) > 0, np.asarray(a, dtype=float) / np.asarray(b, dtype=float) * 100, np.nan)
+
+    pt, ps = num("PESO_TOTAL"), num("PESO_SIN_CORCHO")
+    coord = det["COORDENADA"].astype(str).str.split(",", n=1, expand=True) if "COORDENADA" in det.columns \
+        else pd.DataFrame({0: vacio, 1: vacio})
+    est = pd.DataFrame({
+        "NUM_CAPTACION": det["NUM_CAPTACION"].astype(str).str.strip(),
+        "ESTACION": det["ESTACION"] if "ESTACION" in det.columns else vacio,
+        "LATITUD": pd.to_numeric(coord[0], errors="coerce"),
+        "LONGITUD": pd.to_numeric(coord[1], errors="coerce"),
+        "% II Barrenador": pct(B, E),
+        "% II Muermo Rojo": pct(MU, E),
+        "% Daño Rata": pct(R, TAL),
+        "% Daño Termitas": pct(T, TAL),
+        "% Rajadura": pct(RJ, TAL),
+        "% Caña Seca": pct(CS, TAL),
+        "% Peso acorchado": np.where((pt > 0) & ps.notna(), (pt - ps) / pt * 100, np.nan),
+    })
+    cab = cab.assign(NUMERO=cab["NUMERO"].astype(str).str.strip())
+    cols_cab = [c for c in ["NUMERO", "FINCA", "CAMPO", "SEMANA", "FECHA"] if c in cab.columns]
+    df = est.merge(cab[cols_cab], left_on="NUM_CAPTACION", right_on="NUMERO", how="inner")
+    df["SEMANA"] = pd.to_numeric(df.get("SEMANA"), errors="coerce").astype("Int64").astype(str)
+    # Valores como texto con '%' para que la app no los multiplique por 100
+    for v in VARIABLES_PC:
+        df[v] = [f"{x:.4f}%" if pd.notna(x) else None for x in df[v]]
+    orden = ["FINCA", "CAMPO", "SEMANA", "FECHA", "ESTACION", "LATITUD", "LONGITUD"] + list(VARIABLES_PC)
+    return df[[c for c in orden if c in df.columns]].astype(object).where(lambda d: d.notna(), None)
+
+
 st.set_page_config(page_title="Generador IDW Cochinilla", layout="wide",
                    initial_sidebar_state="expanded")
 st.title("🐛 Generador de Mapas de Infestación por IDW")
@@ -435,9 +536,39 @@ def geotiff_rgba(grid_z, bounds, crs):
 # ======================================================================
 # 1. Carga de datos
 # ======================================================================
+# Parámetros del enlace (Power BI abre la app ya filtrada), p. ej.:
+# ?modulo=precosecha&finca=Montelimar&variable=II_Barrenador&semana=2&lote=D-15&base=satelite&auto=1
+QP = st.query_params
+
+
+def qp(clave, defecto=None):
+    v = QP.get(clave)
+    return v if v not in (None, "") else defecto
+
+
+def indice(opciones, valor, defecto=0):
+    """Posición de 'valor' en 'opciones' comparando sin acentos ni mayúsculas."""
+    if valor is None:
+        return defecto
+    n = normalizar(valor)
+    for i, o in enumerate(opciones):
+        if normalizar(o) == n:
+            return i
+    return defecto
+
+
 st.sidebar.header("1. Carga de Datos")
-file_csv = st.sidebar.file_uploader("Subir Muestreo AppSheet (CSV o Excel)",
-                                    type=["csv", "xlsx", "xlsm", "xls"])
+MODULOS = ["Cochinilla (cargar archivo)", "Pre-Cosecha (Google Sheet)"]
+modulo = st.sidebar.radio("Módulo", MODULOS,
+                          index=1 if normalizar(qp("modulo", "")).startswith("pre") else 0)
+ES_PC = modulo == MODULOS[1]
+file_csv = None
+if ES_PC:
+    st.sidebar.caption("Los datos se leen directamente de la Google Sheet de Pre-Cosecha "
+                       "(se refrescan cada 10 minutos).")
+else:
+    file_csv = st.sidebar.file_uploader("Subir Muestreo AppSheet (CSV o Excel)",
+                                        type=["csv", "xlsx", "xlsm", "xls"])
 hoja_excel = None
 if file_csv and not file_csv.name.lower().endswith(".csv"):
     try:
@@ -466,7 +597,7 @@ with st.sidebar.expander("Capa de lotes", expanded=not capas_repo):
                                    type=["zip", "gpkg", "geojson", "json", "kml"],
                                    help="Shapefile comprimido en .zip con .shp, .shx, .dbf y .prj")
 
-if not file_csv:
+if not ES_PC and not file_csv:
     st.info("👈 Sube el archivo de muestreo (CSV o Excel) para comenzar.")
     st.stop()
 if not (capa_subida or capa_sel):
@@ -474,7 +605,9 @@ if not (capa_subida or capa_sel):
     st.stop()
 
 try:
-    if hoja_excel is not None:
+    if ES_PC:
+        df_points = cargar_precosecha(URL_PRECOSECHA)
+    elif hoja_excel is not None:
         df_points = leer_excel(file_csv.getvalue(), hoja_excel)
     else:
         df_points = leer_csv(file_csv.getvalue())
@@ -493,24 +626,70 @@ st.sidebar.header("2. Filtros y Parámetros IDW")
 col_finca = next((c for c in df_points.columns if 'FINCA' in c.upper()), None)
 if col_finca:
     fincas = sorted(df_points[col_finca].dropna().unique())
-    finca_sel = st.sidebar.selectbox("Seleccione la Finca", fincas)
+    finca_sel = st.sidebar.selectbox("Seleccione la Finca", fincas, index=indice(fincas, qp("finca")))
     df_finca = df_points[df_points[col_finca] == finca_sel].copy()
 else:
     finca_sel = "General"
     df_finca = df_points.copy()
 
+semana_sel, lote_sel = "Todas", "Todos"
+if ES_PC:
+    semanas = sorted({s for s in df_finca["SEMANA"].dropna() if s not in ("<NA>", "nan")}, key=lambda s: int(s))
+    ops_sem = ["Todas"] + semanas
+    semana_sel = st.sidebar.selectbox("Semana", ops_sem,
+                                      index=indice(ops_sem, qp("semana"), defecto=len(ops_sem) - 1))
+    if semana_sel != "Todas":
+        df_finca = df_finca[df_finca["SEMANA"] == semana_sel].copy()
+    ops_lote = ["Todos"] + sorted(df_finca["CAMPO"].dropna().unique())
+    lote_sel = st.sidebar.selectbox("Lote", ops_lote, index=indice(ops_lote, qp("lote")))
+    if lote_sel != "Todos":
+        df_finca = df_finca[df_finca["CAMPO"] == lote_sel].copy()
+    if df_finca.empty:
+        st.warning("No hay estaciones para esa combinación de finca, semana y lote.")
+        st.stop()
+
 dict_opciones = {}
-c_brote = next((c for c in df_finca.columns if 'BROTE' in c.upper()), None)
-c_macolla = next((c for c in df_finca.columns if 'MACOLLA' in c.upper()), None)
-if c_brote:
-    dict_opciones["% Brotes Infestados"] = c_brote
-if c_macolla:
-    dict_opciones["% Macollas Infestadas"] = c_macolla
-if not dict_opciones:
-    st.error("El archivo de muestreo no tiene columnas de BROTES ni MACOLLAS.")
-    st.stop()
-var_label = st.sidebar.selectbox("Variable a Interpolar", list(dict_opciones.keys()))
+if ES_PC:
+    for etiqueta in VARIABLES_PC:
+        if df_finca[etiqueta].notna().any():
+            dict_opciones[etiqueta] = etiqueta
+    if not dict_opciones:
+        st.error("No hay valores de plagas para esta selección.")
+        st.stop()
+    claves = {VARIABLES_PC[e]["clave"]: e for e in dict_opciones}
+    ops_var = list(dict_opciones.keys())
+    var_def = claves.get(next((k for k in claves if normalizar(k) == normalizar(qp("variable", ""))), ""), ops_var[0])
+    var_label = st.sidebar.selectbox("Variable a Interpolar", ops_var, index=ops_var.index(var_def))
+else:
+    c_brote = next((c for c in df_finca.columns if 'BROTE' in c.upper()), None)
+    c_macolla = next((c for c in df_finca.columns if 'MACOLLA' in c.upper()), None)
+    if c_brote:
+        dict_opciones["% Brotes Infestados"] = c_brote
+    if c_macolla:
+        dict_opciones["% Macollas Infestadas"] = c_macolla
+    if not dict_opciones:
+        st.error("El archivo de muestreo no tiene columnas de BROTES ni MACOLLAS.")
+        st.stop()
+    var_label = st.sidebar.selectbox("Variable a Interpolar", list(dict_opciones.keys()))
 col_val = dict_opciones[var_label]
+
+# Clases de color, títulos y formato de etiquetas según el módulo/variable
+if ES_PC:
+    _cfg = VARIABLES_PC[var_label]
+    LEVELS, COLORS, LABELS = _cfg["clases"]["levels"], _cfg["clases"]["colors"], _cfg["clases"]["labels"]
+    CMAP = mcolors.ListedColormap(COLORS)
+    NORM = mcolors.BoundaryNorm(LEVELS, CMAP.N)
+    TITULO_MAPA = "MAPA DE " + _cfg["titulo"]
+    TITULO_LEYENDA = _cfg["titulo"] if len(_cfg["titulo"]) <= 28 else var_label.upper()
+
+    def etiqueta_punto(v):
+        return f"{v:.1f}%"
+else:
+    TITULO_MAPA = "MAPA DE INFESTACIÓN POR COCHINILLA HARINOSA"
+    TITULO_LEYENDA = "INFESTACIÓN DE " + ('BROTES' if 'BROTE' in var_label.upper() else 'MACOLLAS')
+
+    def etiqueta_punto(v):
+        return f"{redondear(v)}%"
 
 # Columnas de la capa de lotes
 cols_capa = [c for c in gdf_lotes.columns if c != 'geometry']
@@ -527,7 +706,11 @@ resolution = st.sidebar.slider("Resolución Malla (celdas lado mayor)", 100, 600
 radio_max = st.sidebar.number_input(
     "Radio máximo de influencia (m) — 0 = sin límite", min_value=0, value=0, step=50,
     help="Las zonas más lejanas que este radio a cualquier punto quedan en blanco.")
-mapa_base = st.sidebar.selectbox("Mapa base", list(MAPAS_BASE.keys()), index=0)
+_bases = list(MAPAS_BASE.keys())
+_base_qp = normalizar(qp("base", ""))
+mapa_base = st.sidebar.selectbox("Mapa base", _bases,
+                                 index=next((i for i, b in enumerate(_bases)
+                                             if _base_qp and normalizar(b).startswith(_base_qp)), 0))
 AREAS = ["Solo lotes muestreados",
          "Toda la finca (lotes sin muestreo en gris)",
          "Toda la finca (interpolar todo)"]
@@ -562,6 +745,9 @@ if df_finca.empty:
 col_desc = next((c for c in df_finca.columns if 'DESCRIP' in c.upper()), None) or \
            next((c for c in df_finca.columns if 'MUESTREO' in c.upper()), None)
 desc_texto = str(df_finca[col_desc].iloc[0]) if col_desc else "MUESTREO DE CAMPO"
+if ES_PC:
+    desc_texto = "PRE-COSECHA" + ("" if semana_sel == "Todas" else f" · SEMANA {semana_sel}") \
+                 + ("" if lote_sel == "Todos" else f" · LOTE {lote_sel}")
 
 # ---------- Lotes de la finca ----------
 gdf_pts = gpd.GeoDataFrame(df_finca, geometry=gpd.points_from_xy(df_finca['__lon'], df_finca['__lat']),
@@ -701,18 +887,17 @@ def generar():
 
     ax.scatter(x, y, c='#3e2723', edgecolors='white', linewidth=0.7, s=26, zorder=6)
     for px, py, pz in zip(x, y, z):
-        ax.annotate(f"{redondear(pz)}%", (px, py), xytext=(4, 3), textcoords='offset points',
+        ax.annotate(etiqueta_punto(pz), (px, py), xytext=(4, 3), textcoords='offset points',
                     fontsize=7.5, fontweight='bold', color='black', ha='left', va='bottom', zorder=7,
                     bbox=dict(boxstyle='round,pad=0.18', facecolor='white', edgecolor='gray',
                               linewidth=0.5, alpha=0.9))
 
     # ---------------- Leyenda (dentro del mapa, en la mejor esquina) ----------------
-    titulo_var = 'BROTES' if 'BROTE' in var_label.upper() else 'MACOLLAS'
     handles = [
         Line2D([0], [0], marker='o', color='none', markerfacecolor='#3e2723',
                markeredgecolor='white', markersize=6, label='Estaciones'),
         mpatches.Patch(facecolor='none', edgecolor='black', label='Lotes'),
-        mpatches.Patch(color='none', label=f'INFESTACIÓN DE {titulo_var}'),
+        mpatches.Patch(color='none', label=TITULO_LEYENDA),
         mpatches.Patch(color='none', label='<RANGOS>'),
     ] + [mpatches.Patch(facecolor=c, edgecolor='black', linewidth=0.4, label=l)
          for c, l in zip(COLORS, LABELS)]
@@ -760,7 +945,7 @@ def generar():
     graticula(ax, utm, vista)
     for s in ax.spines.values():
         s.set_linewidth(1.0)
-    ax.annotate("MAPA DE INFESTACIÓN POR COCHINILLA HARINOSA", (0.5, 1), xycoords='axes fraction',
+    ax.annotate(TITULO_MAPA, (0.5, 1), xycoords='axes fraction',
                 xytext=(0, 30), textcoords='offset points', ha='center', va='bottom',
                 fontsize=14, fontweight='bold')
     ax.annotate(f"{var_label.upper()}  |  FINCA: {str(finca_sel).upper()}  |  {desc_texto}",
@@ -797,14 +982,20 @@ def generar():
 
 
 firma = (finca_sel, var_label, power_idw, resolution, radio_max, area_mapa, tolerancia_gps, mapa_base,
-         col_lote, col_finca_geo, file_csv.name, hoja_excel, capa_subida.name if capa_subida else capa_sel)
+         col_lote, col_finca_geo, file_csv.name if file_csv else "precosecha", hoja_excel,
+         capa_subida.name if capa_subida else capa_sel, semana_sel, lote_sel)
 
-if st.sidebar.button("🚀 Generar Mapa IDW", type="primary"):
+# Con ?auto=1 (enlace desde Power BI) el mapa se genera solo, sin presionar el botón
+generar_auto = str(qp("auto", "0")) == "1" and st.session_state.get('firma') != firma
+if st.sidebar.button("🚀 Generar Mapa IDW", type="primary") or generar_auto:
     try:
         with st.spinner("Calculando interpolación..."):
             st.session_state['resultado'] = generar()
             st.session_state['firma'] = firma
-            st.session_state['nombre'] = f"Mapa_IDW_{var_label.replace('% ', '').replace(' ', '_')}_{finca_sel}"
+            extra = "" if semana_sel == "Todas" else f"_S{semana_sel}"
+            extra += "" if lote_sel == "Todos" else f"_{lote_sel}"
+            st.session_state['nombre'] = (f"Mapa_IDW_{var_label.replace('% ', '').replace(' ', '_')}"
+                                          f"_{finca_sel}{extra}")
     except Exception as e:
         st.error("Error al generar el mapa.")
         st.exception(e)
