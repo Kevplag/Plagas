@@ -61,14 +61,18 @@ NORM = mcolors.BoundaryNorm(LEVELS, CMAP.N)
 # ----------------------------------------------------------------------
 URL_PRECOSECHA = ("https://docs.google.com/spreadsheets/d/e/2PACX-1vT2hSEVT-KgUYddDv_bJHCiP8sT6BJRPpqiu2AwDvpa58QD34S98tBfUkrsMx6djAljCUayREh3pbOR"
                   "/pub?output=xlsx")
-SEMAFORO = ['#2e7d32', '#ffb300', '#c62828']          # Leve / Moderado / Severo
+SEMAFORO = ['#2e7d32', '#f2c200', '#c62828']          # Leve (verde) / Moderado (amarillo) / Severo (rojo)
+
+# Encabezado y firma de todos los mapas
+ENCABEZADO_MAPA = "CORPORACIÓN MONTELIMAR  ·  JEFATURA DE PRODUCCIÓN – SANIDAD VEGETAL"
+FIRMA_MAPA = "Elaborado por: Ing. Kevin Larios"
 
 
 def clases_semaforo(leve, moderado):
-    """Rangos de la hoja Parámetros: > moderado = Severo ; > leve = Moderado ; si no, Leve."""
-    return dict(levels=[0.0, leve + 1e-4, moderado + 1e-4, 100.0001], colors=SEMAFORO,
-                labels=[f"Leve (0% - {leve:g}%)", f"Moderado ({leve:g}% - {moderado:g}%)",
-                        f"Severo (> {moderado:g}%)"])
+    """Rangos de Parámetros con límite inclusivo: >= moderado = Severo ; >= leve = Moderado ; si no, Leve."""
+    return dict(levels=[0.0, float(leve), float(moderado), 100.0001], colors=SEMAFORO,
+                labels=[f"Leve (< {leve:g}%)", f"Moderado ({leve:g}% - {moderado - 0.01:g}%)",
+                        f"Severo (≥ {moderado:g}%)"])
 
 
 CLASES_5 = dict(levels=[0.0, 5.0, 10.0, 20.0, 30.0, 100.0001],
@@ -77,15 +81,17 @@ CLASES_5 = dict(levels=[0.0, 5.0, 10.0, 20.0, 30.0, 100.0001],
 
 # etiqueta en pantalla -> clave para el enlace (?variable=), clases de color y título del mapa
 VARIABLES_PC = {
-    "% II Barrenador": dict(clave="II_Barrenador", clases=clases_semaforo(5, 10),
+    "% II Barrenador": dict(clave="II_Barrenador", clases=clases_semaforo(3, 5),
                             titulo="INTENSIDAD DE INFESTACIÓN DE BARRENADOR"),
-    "% II Muermo Rojo": dict(clave="II_Muermo", clases=CLASES_5,
-                             titulo="INTENSIDAD DE INFESTACIÓN DE MUERMO ROJO"),
+    "% II MR por Plaga": dict(clave="II_MR_Plaga", clases=clases_semaforo(5, 10),
+                              titulo="INTENSIDAD DE MUERMO ROJO POR PLAGA"),
+    "% II MR por Rajadura": dict(clave="II_MR_Rajadura", clases=clases_semaforo(5, 10),
+                                 titulo="INTENSIDAD DE MUERMO ROJO POR RAJADURA"),
     "% Daño Rata": dict(clave="Rata", clases=clases_semaforo(5, 10), titulo="DAÑO DE RATA (% TALLOS)"),
     "% Daño Termitas": dict(clave="Termitas", clases=clases_semaforo(10, 15), titulo="DAÑO DE TERMITAS (% TALLOS)"),
-    "% Rajadura": dict(clave="Rajadura", clases=CLASES_5, titulo="RAJADURA (% TALLOS)"),
     "% Caña Seca": dict(clave="Cana_Seca", clases=CLASES_5, titulo="CAÑA SECA (% TALLOS)"),
     "% Peso acorchado": dict(clave="Peso_Acorchado", clases=CLASES_5, titulo="PESO ACORCHADO (% DEL PESO)"),
+    "% Floración": dict(clave="Floracion", clases=clases_semaforo(10, 20), titulo="FLORACIÓN (% TALLOS CON FLOR)"),
 }
 
 
@@ -112,20 +118,26 @@ def cargar_precosecha(url):
             return vacio.copy()
         return det[col].astype(str).str.strip().str.upper().str.startswith("CON").astype(float)
 
-    E = B = MU = TAL = R = T = RJ = CS = 0
+    def col_muermo(palabra, suf):
+        """Columna de muermo rojo del tallo con la palabra indicada (sin importar mayúsculas)."""
+        return next((c for c in det.columns if "MUERMO" in c.upper() and palabra in c.upper()
+                     and c.upper().endswith(suf.upper())), None)
+
+    E = B = MP = MRJ = TAL = R = T = CS = FL = 0
     for n in range(1, 6):
         suf = f"_T{n}"
         entr = num("No. Entrenudos" + suf)
         ev = entr.notna() & (entr > 0)
-        col_mu = next((c for c in det.columns if "MUERMO" in c.upper() and c.endswith(suf)), None)
+        c_plaga, c_raj = col_muermo("PLAGA", suf), col_muermo("RAJADURA", suf)
         E = E + entr.where(ev, 0)
         B = B + num("Entrenudos Dañados Barrenador" + suf).fillna(0).where(ev, 0)
-        MU = MU + (num(col_mu).fillna(0) if col_mu else vacio.fillna(0)).where(ev, 0)
+        MP = MP + (num(c_plaga).fillna(0) if c_plaga else vacio.fillna(0)).where(ev, 0)
+        MRJ = MRJ + (num(c_raj).fillna(0) if c_raj else vacio.fillna(0)).where(ev, 0)
         TAL = TAL + ev.astype(float)
         R = R + con("Daño Rata" + suf).fillna(0).where(ev, 0)
         T = T + con("Daño Termitas" + suf).fillna(0).where(ev, 0)
-        RJ = RJ + con("Rajadura" + suf).fillna(0).where(ev, 0)
         CS = CS + con("Caña Seca" + suf).fillna(0).where(ev, 0)
+        FL = FL + con("Flor" + suf).fillna(0).where(ev, 0)
 
     def pct(a, b):
         return np.where(np.asarray(b, dtype=float) > 0, np.asarray(a, dtype=float) / np.asarray(b, dtype=float) * 100, np.nan)
@@ -139,12 +151,13 @@ def cargar_precosecha(url):
         "LATITUD": pd.to_numeric(coord[0], errors="coerce"),
         "LONGITUD": pd.to_numeric(coord[1], errors="coerce"),
         "% II Barrenador": pct(B, E),
-        "% II Muermo Rojo": pct(MU, E),
+        "% II MR por Plaga": pct(MP, E),
+        "% II MR por Rajadura": pct(MRJ, E),
         "% Daño Rata": pct(R, TAL),
         "% Daño Termitas": pct(T, TAL),
-        "% Rajadura": pct(RJ, TAL),
         "% Caña Seca": pct(CS, TAL),
         "% Peso acorchado": np.where((pt > 0) & ps.notna(), (pt - ps) / pt * 100, np.nan),
+        "% Floración": pct(FL, TAL),
     })
     cab = cab.assign(NUMERO=cab["NUMERO"].astype(str).str.strip())
     cols_cab = [c for c in ["NUMERO", "FINCA", "CAMPO", "SEMANA", "FECHA"] if c in cab.columns]
@@ -971,6 +984,9 @@ def generar():
     graticula(ax, utm, vista)
     for s in ax.spines.values():
         s.set_linewidth(1.0)
+    ax.annotate(ENCABEZADO_MAPA, (0.5, 1), xycoords='axes fraction', xytext=(0, 48),
+                textcoords='offset points', ha='center', va='bottom', fontsize=9,
+                fontweight='bold', color='#1B4D2C')
     ax.annotate(TITULO_MAPA, (0.5, 1), xycoords='axes fraction',
                 xytext=(0, 30), textcoords='offset points', ha='center', va='bottom',
                 fontsize=14, fontweight='bold')
@@ -981,6 +997,10 @@ def generar():
     # Posición real del mapa en la página (en puntos PDF), después de todo el dibujo
     fig.canvas.draw()
     rosa_vientos(fig, ax, esq_rosa, tam_rosa)
+    # Firma (pequeña, abajo a la derecha de la página)
+    from datetime import datetime
+    fig.text(0.995, 0.004, f"{FIRMA_MAPA}  ·  Generado: {datetime.now():%d/%m/%Y}",
+             ha='right', va='bottom', fontsize=6.5, color='#555555', style='italic')
     pos = ax.get_position()
     W, H = fig.get_size_inches() * 72
     bbox_pts = (pos.x0 * W, pos.y0 * H, pos.x1 * W, pos.y1 * H)
@@ -1053,3 +1073,4 @@ if res:
         st.metric("Infestación Máxima", f"{res['zmax']:.1f}%")
         st.metric("Infestación Promedio", f"{res['zmean']:.1f}%")
         st.caption(f"Proyección del mapa: EPSG:{res['epsg']} (UTM)")
+
