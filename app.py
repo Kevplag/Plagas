@@ -65,7 +65,7 @@ SEMAFORO = ['#2e7d32', '#f2c200', '#c62828']          # Leve (verde) / Moderado 
 
 # Encabezado y firma de todos los mapas
 ENCABEZADO_MAPA = "CORPORACIÓN MONTELIMAR  ·  JEFATURA DE PRODUCCIÓN – SANIDAD VEGETAL"
-FIRMA_MAPA = "Elaborado por: Ing. Kevin Larios"
+FIRMA_MAPA = "Sistema de Monitoreo y Mapeo Fitosanitario · Ing. Kevin Larios"
 LOGO_MAPA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo_montelimar.png")
 
 
