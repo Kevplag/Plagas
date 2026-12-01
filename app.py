@@ -66,6 +66,25 @@ SEMAFORO = ['#2e7d32', '#f2c200', '#c62828']          # Leve (verde) / Moderado 
 # Encabezado y firma de todos los mapas
 ENCABEZADO_MAPA = "CORPORACIÓN MONTELIMAR  ·  JEFATURA DE PRODUCCIÓN – SANIDAD VEGETAL"
 FIRMA_MAPA = "Elaborado por: Ing. Kevin Larios"
+LOGO_MAPA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo_montelimar.png")
+
+
+def poner_logos(fig, alto_in=0.72):
+    """Logo de Montelimar en las 2 esquinas superiores de la página (si el archivo está en el repo)."""
+    if not os.path.exists(LOGO_MAPA):
+        return
+    try:
+        img = plt.imread(LOGO_MAPA)
+    except Exception:
+        return
+    w_fig, h_fig = fig.get_size_inches()
+    ancho_in = alto_in * img.shape[1] / img.shape[0]
+    w, h = ancho_in / w_fig, alto_in / h_fig
+    mx, my = 0.12 / w_fig, 0.05 / h_fig
+    for x0 in (mx, 1 - mx - w):
+        axl = fig.add_axes([x0, 1 - my - h, w, h], zorder=30)
+        axl.imshow(img)
+        axl.axis('off')
 
 
 def clases_semaforo(leve, moderado):
@@ -997,6 +1016,7 @@ def generar():
     # Posición real del mapa en la página (en puntos PDF), después de todo el dibujo
     fig.canvas.draw()
     rosa_vientos(fig, ax, esq_rosa, tam_rosa)
+    poner_logos(fig)
     # Firma (pequeña, abajo a la derecha de la página)
     from datetime import datetime
     fig.text(0.995, 0.004, f"{FIRMA_MAPA}  ·  Generado: {datetime.now():%d/%m/%Y}",
@@ -1073,4 +1093,3 @@ if res:
         st.metric("Infestación Máxima", f"{res['zmax']:.1f}%")
         st.metric("Infestación Promedio", f"{res['zmean']:.1f}%")
         st.caption(f"Proyección del mapa: EPSG:{res['epsg']} (UTM)")
-
