@@ -111,6 +111,8 @@ VARIABLES_PC = {
     "% Caña Seca": dict(clave="Cana_Seca", clases=CLASES_5, titulo="CAÑA SECA (% TALLOS)"),
     "% Peso acorchado": dict(clave="Peso_Acorchado", clases=CLASES_5, titulo="PESO ACORCHADO (% DEL PESO)"),
     "% Floración": dict(clave="Floracion", clases=clases_semaforo(10, 20), titulo="FLORACIÓN (% TALLOS CON FLOR)"),
+    "% Cochinilla (tallos)": dict(clave="Cochinilla", clases=clases_semaforo(10, 30),
+                                  titulo="COCHINILLA EN PRE-COSECHA (% TALLOS)"),
 }
 
 
@@ -142,7 +144,7 @@ def cargar_precosecha(url):
         return next((c for c in det.columns if "MUERMO" in c.upper() and palabra in c.upper()
                      and c.upper().endswith(suf.upper())), None)
 
-    E = B = MP = MRJ = TAL = R = T = CS = FL = 0
+    E = B = MP = MRJ = TAL = R = T = CS = FL = CO = 0
     for n in range(1, 6):
         suf = f"_T{n}"
         entr = num("No. Entrenudos" + suf)
@@ -157,6 +159,7 @@ def cargar_precosecha(url):
         T = T + con("Daño Termitas" + suf).fillna(0).where(ev, 0)
         CS = CS + con("Caña Seca" + suf).fillna(0).where(ev, 0)
         FL = FL + con("Flor" + suf).fillna(0).where(ev, 0)
+        CO = CO + con("Cochinilla" + suf).fillna(0).where(ev, 0)
 
     def pct(a, b):
         return np.where(np.asarray(b, dtype=float) > 0, np.asarray(a, dtype=float) / np.asarray(b, dtype=float) * 100, np.nan)
@@ -177,6 +180,7 @@ def cargar_precosecha(url):
         "% Caña Seca": pct(CS, TAL),
         "% Peso acorchado": np.where((pt > 0) & ps.notna(), (pt - ps) / pt * 100, np.nan),
         "% Floración": pct(FL, TAL),
+        "% Cochinilla (tallos)": pct(CO, TAL),
     })
     cab = cab.assign(NUMERO=cab["NUMERO"].astype(str).str.strip())
     cols_cab = [c for c in ["NUMERO", "FINCA", "CAMPO", "SEMANA", "FECHA"] if c in cab.columns]
