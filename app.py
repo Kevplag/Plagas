@@ -111,7 +111,7 @@ VARIABLES_PC = {
     "% Caña Seca": dict(clave="Cana_Seca", clases=CLASES_5, titulo="CAÑA SECA (% TALLOS)"),
     "% Peso acorchado": dict(clave="Peso_Acorchado", clases=CLASES_5, titulo="PESO ACORCHADO (% DEL PESO)"),
     "% Floración": dict(clave="Floracion", clases=clases_semaforo(10, 20), titulo="FLORACIÓN (% TALLOS CON FLOR)"),
-    "% Cochinilla (tallos)": dict(clave="Cochinilla", clases=clases_semaforo(10, 30),
+    "% Cochinilla (tallos)": dict(clave="Cochinilla", clases=clases_semaforo(5, 10),
                                   titulo="COCHINILLA EN PRE-COSECHA (% TALLOS)"),
 }
 
